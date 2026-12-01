@@ -141,7 +141,20 @@ To disable the server for a language: `"languages": { "JSON": { "language_server
 
 ## dotenv files
 
-The extension registers for the language named `Env`, which comes from a dotenv extension. If your `.env` files open as plain text, install one, or map the file type in your settings. The server recognises dotenv files by their name as well.
+The extension registers for the languages named `Env` and `env`. The dotenv extension in the Zed registry, [`env`](https://github.com/zarifpour/zed-env), provides the lowercase `env`. If your `.env` files open as plain text, install it, or map the file type in your settings. The server recognises dotenv files by their name as well.
+
+Use the same language name in your settings, for example to re-encrypt dotenv files on save:
+
+```json
+{
+  "languages": {
+    "env": {
+      "format_on_save": "on",
+      "formatter": { "language_server": { "name": "sops-ls" } }
+    }
+  }
+}
+```
 
 ## How it works
 
