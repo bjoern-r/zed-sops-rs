@@ -8,7 +8,7 @@ repository = "https://github.com/bjoern-r/zed-sops-rs"
 
 [language_servers.sops-ls]
 name = "SOPS Language Server"
-languages = ["YAML", "JSON", "JSONC", "INI", "Env"]
+languages = ["YAML", "JSON", "JSONC", "INI", "Env", "env"]
 
 [language_servers.sops-ls.language_ids]
 "YAML" = "yaml"
@@ -16,3 +16,4 @@ languages = ["YAML", "JSON", "JSONC", "INI", "Env"]
 "JSONC" = "jsonc"
 "INI" = "ini"
 "Env" = "dotenv"
+"env" = "dotenv"
