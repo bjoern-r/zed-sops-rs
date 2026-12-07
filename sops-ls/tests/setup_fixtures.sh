@@ -6,7 +6,7 @@ rm -rf "$W"; mkdir -p "$W/proj/secrets"; cd "$W"
 age-keygen -o key.txt 2>/dev/null
 export SOPS_AGE_KEY_FILE="$W/key.txt"
 PUB=$(grep 'public key' key.txt | awk '{print $4}')
-printf 'creation_rules:\n  - path_regex: secrets/.*\\.(yaml|json|env|ini)$\n    age: %s\n' "$PUB" > proj/.sops.yaml
+printf 'creation_rules:\n  - path_regex: secrets/.*\\.(yaml|json|env|ini|md|txt)$\n    age: %s\n' "$PUB" > proj/.sops.yaml
 cat > plain.yaml <<'Y'
 # top comment
 db:
@@ -26,4 +26,9 @@ sops encrypt --age "$PUB" plain.yaml > proj/secrets/app.yaml
 sops encrypt --age "$PUB" plain.json > app.enc.json
 sops encrypt --age "$PUB" --input-type dotenv --output-type dotenv plain.env > app.enc.env
 sops encrypt --age "$PUB" plain.ini > app.enc.ini
+printf '# Notes\n\nthe *secret* \xc3\xbcber text\n' > plain.md
+printf 'just a token\nsecond line\n' > plain.txt
+sops encrypt --age "$PUB" --input-type binary --output-type binary --filename-override notes.sops.md plain.md > notes.sops.md
+sops encrypt --age "$PUB" --input-type binary --output-type binary --filename-override token.sops.txt plain.txt > token.sops.txt
+printf '# Not secret\n' > README.md
 rm plain.*

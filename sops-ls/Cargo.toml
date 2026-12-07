@@ -1,6 +1,6 @@
 [package]
 name = "sops-ls"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Language server for SOPS-encrypted YAML, JSON, dotenv and INI files"
 license = "MIT"

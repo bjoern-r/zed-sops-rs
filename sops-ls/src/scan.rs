@@ -11,17 +11,32 @@ use yaml_rust2::{
 
 // ---------------------------------------------------------------- format
 
+/// File name suffixes handled as sops `binary` documents.
+const BINARY_SUFFIXES: &[&str] = &[".sops.md", ".sops.txt"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Yaml,
     Json,
     Dotenv,
     Ini,
+    /// Free-form text (`*.sops.md`, `*.sops.txt`) that sops stores with its
+    /// `binary` store: the file on disk is a JSON envelope, the decrypted
+    /// buffer is the raw text. See [`Format::container`].
+    Binary,
 }
 
 impl Format {
     /// Detect the format from the LSP language id, falling back to the file name.
     pub fn detect(language_id: &str, path: Option<&Path>) -> Option<Format> {
+        // Free text is only ever handled by file name, never by language id:
+        // Zed starts the server for every Markdown / Plain Text buffer.
+        if let Some(name) = path.and_then(|p| p.file_name()?.to_str()) {
+            let name = name.to_ascii_lowercase();
+            if BINARY_SUFFIXES.iter().any(|s| name.ends_with(s)) {
+                return Some(Format::Binary);
+            }
+        }
         let by_lang = match language_id.to_ascii_lowercase().as_str() {
             "yaml" => Some(Format::Yaml),
             "json" | "jsonc" => Some(Format::Json),
@@ -52,6 +67,17 @@ impl Format {
             Format::Json => "json",
             Format::Dotenv => "dotenv",
             Format::Ini => "ini",
+            Format::Binary => "binary",
+        }
+    }
+
+    /// Format of the *ciphertext* document, which is what gets scanned for
+    /// `ENC[...]` tokens and metadata. Identical to `self` except for
+    /// `Binary`, whose ciphertext is a JSON envelope around the raw text.
+    pub fn container(self) -> Format {
+        match self {
+            Format::Binary => Format::Json,
+            f => f,
         }
     }
 
@@ -61,6 +87,7 @@ impl Format {
             Format::Json => "json",
             Format::Dotenv => "env",
             Format::Ini => "ini",
+            Format::Binary => "md",
         }
     }
 
@@ -74,7 +101,7 @@ impl Format {
             Format::Json => serde_json::from_str::<serde_json::Value>(text)
                 .map(|_| ())
                 .map_err(|e| format!("invalid JSON: {e}")),
-            Format::Dotenv | Format::Ini => Ok(()),
+            Format::Dotenv | Format::Ini | Format::Binary => Ok(()),
         }
     }
 }
@@ -184,6 +211,7 @@ pub fn leaves(text: &str, fmt: Format) -> Vec<Leaf> {
         Format::Json => json_leaves(text),
         Format::Dotenv => dotenv_leaves(text),
         Format::Ini => ini_leaves(text),
+        Format::Binary => json_leaves(text),
     }
 }
 
@@ -629,6 +657,43 @@ mod tests {
     use super::*;
 
     const YAML: &str = "# c\ndb:\n    user: ENC[AES256_GCM,data:k9lh85E=,iv:xdNWNEHgJuMaoMu/uqEz5d4CrenoH1oZsQy3m+AiixI=,tag:9DHhFkaXw4PKxL+WlxXOjA==,type:str]\n    näme: \"x y\" # comment\nlist:\n    - a\n    - b: 1\nempty:\nsops:\n    mac: ENC[AES256_GCM,data:Gj,iv:fy0efxXttZ9ykKA2VQkGtQre/niHdhSbZucaI6g5BHY=,tag:eFiLQtAYNxs99cVsyuZ4ig==,type:str]\n    version: 3.13.3\n    age:\n        - recipient: age1abc\n";
+
+    const BINARY: &str = "{\n\t\"data\": \"ENC[AES256_GCM,data:k9lh85E=,iv:xdNWNEHgJuMaoMu/uqEz5d4CrenoH1oZsQy3m+AiixI=,tag:9DHhFkaXw4PKxL+WlxXOjA==,type:str]\",\n\t\"sops\": {\n\t\t\"mac\": \"ENC[AES256_GCM,data:Gj,iv:fy0efxXttZ9ykKA2VQkGtQre/niHdhSbZucaI6g5BHY=,tag:eFiLQtAYNxs99cVsyuZ4ig==,type:str]\",\n\t\t\"version\": \"3.13.3\",\n\t\t\"age\": [{\"recipient\": \"age1abc\"}]\n\t}\n}\n";
+
+    #[test]
+    fn binary_detection_is_by_file_name_only() {
+        let d = |lang: &str, p: &str| Format::detect(lang, Some(Path::new(p)));
+        assert_eq!(d("markdown", "/x/notes.sops.md"), Some(Format::Binary));
+        assert_eq!(d("plaintext", "/x/NOTES.SOPS.TXT"), Some(Format::Binary));
+        assert_eq!(d("", "notes.sops.md"), Some(Format::Binary));
+        assert_eq!(d("markdown", "/x/README.md"), None);
+        assert_eq!(d("plaintext", "/x/notes.txt"), None);
+        assert_eq!(d("markdown", "/x/sops.md"), None);
+        assert_eq!(d("yaml", "/x/app.sops.yaml"), Some(Format::Yaml));
+        assert_eq!(Format::Binary.sops_type(), "binary");
+        assert_eq!(Format::Binary.container(), Format::Json);
+        assert_eq!(Format::Yaml.container(), Format::Yaml);
+    }
+
+    #[test]
+    fn binary_envelope_is_scanned_as_json() {
+        let fmt = Format::Binary.container();
+        let ls = leaves(BINARY, fmt);
+        let data = ls.iter().find(|l| PathDisplay(&l.path).to_string() == "data").unwrap();
+        assert!(data.is_encrypted() && !data.is_metadata(fmt));
+        let md = metadata(&ls, fmt);
+        assert!(md.is_sops());
+        assert_eq!(md.recipients().len(), 1);
+    }
+
+    #[test]
+    fn plaintext_markdown_is_not_mistaken_for_sops() {
+        let fmt = Format::Binary.container();
+        for text in ["# Title\n\n- a\n- \"quoted\" {x}\n", "\"sops\"\n", "", "{ \"sops\": ", "[[[", "\u{1F511} \"unterminated"] {
+            let ls = leaves(text, fmt);
+            assert!(!metadata(&ls, fmt).is_sops(), "{text:?}");
+        }
+    }
 
     #[test]
     fn yaml_paths_and_spans() {

@@ -195,5 +195,67 @@ check("invalid YAML rejected before sops", "error" in r and "invalid YAML" in r[
 c.run(uri, c.actions(uri)["SOPS: Discard changes (restore ciphertext)"])
 check("discard restores ciphertext", "ENC[AES256_GCM" in c.docs[uri]["text"])
 
+# --- free text: *.sops.md / *.sops.txt (sops binary store, JSON envelope on disk)
+SECRET_MD = "# Notes\n\nthe *secret* \u00fcber text\n"
+m = WORK / "notes.sops.md"
+muri = c.open(m, "markdown")
+check("encrypted .sops.md has no diagnostics", c.diags(muri) == [], c.diags(muri))
+h = c.hover(muri, '"data": "ENC[', 12)
+check("hover decrypts .sops.md", h and "`data`" in h and "the *secret* \u00fcber text" in h, h)
+h = c.hover(muri, '"sops":', 2)
+check("hover on .sops.md metadata", h and "age1" in h and "Values:" in h, h)
+check(".sops.md offers decrypt", "SOPS: Decrypt for editing" in c.actions(muri))
+mc = c.docs[muri]["text"]
+c.run(muri, c.actions(muri)["SOPS: Decrypt for editing"])
+check("decrypt gives byte-exact markdown", c.docs[muri]["text"] == SECRET_MD, repr(c.docs[muri]["text"]))
+d = c.diags(muri)
+check(".sops.md session warning", any(x["code"] == "decrypted-buffer" for x in d), d)
+c.docs[muri]["text"] = SECRET_MD + "\nnew line \u2713\n"; c.change(muri)
+fmt = c.request("textDocument/formatting", {"textDocument": {"uri": muri}, "options": {"tabSize": 2, "insertSpaces": True}})["result"]
+cipher = fmt[0]["newText"]
+check(".sops.md formatting returns ciphertext", '"data": "ENC[AES256_GCM' in cipher and "secret" not in cipher, cipher[:200])
+check(".sops.md re-encryption preserved the data key", key_block(cipher) == key_block(mc))
+m.write_text(cipher)
+out = subprocess.run(["sops", "decrypt", str(m)], capture_output=True, text=True)
+check("re-encrypted .sops.md decrypts to the edit", out.returncode == 0 and out.stdout == SECRET_MD + "\nnew line \u2713\n", (out.stdout, out.stderr))
+c.docs[muri]["text"] = cipher; c.change(muri)
+check("empty-data and edit round trip clean", c.diags(muri) == [], c.diags(muri))
+
+tt = WORK / "token.sops.txt"
+tturi = c.open(tt, "plaintext")
+h = c.hover(tturi, '"data": "ENC[', 12)
+check("hover decrypts .sops.txt", h and "just a token" in h and "second line" in h, h)
+c.run(tturi, c.actions(tturi)["SOPS: Decrypt for editing"])
+check(".sops.txt decrypt is byte-exact", c.docs[tturi]["text"] == "just a token\nsecond line\n", repr(c.docs[tturi]["text"]))
+c.run(tturi, c.actions(tturi)["SOPS: Discard changes (restore ciphertext)"])
+check(".sops.txt discard restores ciphertext", '"data": "ENC[' in c.docs[tturi]["text"])
+
+tm = WORK / "tampered.sops.md"
+tm.write_text(m.read_text().replace('"data": "ENC[AES256_GCM,data:', '"data": "ENC[AES256_GCM,data:AAAA', 1))
+tmuri = c.open(tm, "markdown"); c.pump(3)
+d = c.diags(tmuri)
+check("tampered .sops.md reports decrypt-failed", any(x["code"] == "decrypt-failed" for x in d), d)
+
+leak = WORK / "leak.sops.md"
+leak.write_text(m.read_text().replace('"sops": {', '"extra": "plain",\n\t"sops": {', 1))
+luri = c.open(leak, "markdown")
+d = c.diags(luri)
+check("plaintext value in .sops.md envelope warns", any(x["code"] == "plaintext-value" and "`extra`" in x["message"] for x in d), d)
+
+np_ = WORK / "proj/secrets/fresh.sops.md"; np_.write_text("# fresh\nsecret\n")
+npuri = c.open(np_, "markdown")
+d = c.diags(npuri)
+check("plaintext .sops.md matching a rule should be encrypted", any(x["code"] == "should-be-encrypted" for x in d), d)
+qa = c.actions(npuri)["SOPS: Encrypt file using .sops.yaml"]
+c.run(npuri, qa)
+check("quick fix wrote a binary envelope", '"data": "ENC[AES256_GCM' in c.docs[npuri]["text"] and "secret" not in c.docs[npuri]["text"], c.docs[npuri]["text"][:150])
+np_.write_text(c.docs[npuri]["text"])
+out = subprocess.run(["sops", "decrypt", str(np_)], capture_output=True, text=True)
+check("new .sops.md decrypts", out.returncode == 0 and out.stdout == "# fresh\nsecret\n", (out.stdout, out.stderr))
+
+ru = c.open(WORK / "README.md", "markdown")
+check("ordinary README.md is ignored", c.diags(ru) == [] and c.hover(ru, "Not", 1) is None
+      and c.request("textDocument/codeAction", {"textDocument": {"uri": ru}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}})["result"] in (None, []))
+
 print(f"\nall {passed} checks passed")
 c.request("shutdown", None); c.notify("exit", None)

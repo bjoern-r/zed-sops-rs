@@ -18,12 +18,13 @@ extension.toml            Zed manifest: language server "sops-ls", languages + l
 Cargo.toml, src/lib.rs    Zed extension (binary resolution, settings, shell env)
 sops-ls/src/main.rs       CLI entry: --version, hidden `__sops-editor` subcommand, LSP stdio
 sops-ls/src/server.rs     LSP backend: state, diagnostics, hover, inlay hints, code actions, commands, save handling
-sops-ls/src/scan.rs       Pure analysis: format detection, ENC[] tokens, key paths + byte spans, SOPS metadata, encryption rules
+sops-ls/src/scan.rs       Pure analysis: format detection (incl. `Binary` for *.sops.md/.txt), ENC[] tokens, key paths + byte spans, SOPS metadata, encryption rules
 sops-ls/src/sops.rs       sops CLI wrapper: decrypt, re-encrypt via SOPS_EDITOR, encrypt_new, updatekeys/rotate
 sops-ls/src/rules.rs      .sops.yaml lookup and creation_rules path_regex matching
 sops-ls/src/text.rs       Byte offset <-> LSP Position (UTF-8 / UTF-16)
-sops-ls/tests/e2e.py      End-to-end LSP client against real sops + age (28 checks)
+sops-ls/tests/e2e.py      End-to-end LSP client against real sops + age (47 checks)
 sops-ls/tests/setup_fixtures.sh   Creates an age key, .sops.yaml and encrypted fixtures
+CHANGELOG.md              User-visible changes
 Dockerfile, install.sh    Toolchain-free build and install (see "Docker" below)
 .github/workflows/release.yml     Per-platform release binaries + e2e job
 ```
@@ -83,6 +84,8 @@ A document is in a **"decrypted session"** when its text is *not* encrypted but 
 - **Metadata normalisation:** metadata is flattened to `Vec<String>` paths so YAML/JSON (`sops.age[0].recipient`), dotenv (`sops_age__list_0__map_recipient`) and INI (`[sops] age__list_0__map_recipient`) all become `["age","0","recipient"]`.
 - **Hover and inlay mapping:** decrypted values are found by looking up the leaf's key path in the JSON tree that sops returns. sops can turn all four formats into JSON (verified); INI gets a `DEFAULT` section.
 
+- **`Format::Binary` (`*.sops.md`, `*.sops.txt`):** sops' `binary` store. The ciphertext on disk is a JSON envelope (`data` + `sops`), the plaintext is raw text. `Format::container()` returns the format of the *ciphertext* (`Json` for `Binary`), and `Analysis::new` always scans with it, so tokens, metadata and hover work unchanged. The plaintext side needs no analysis (`validate` accepts anything). Detection is by file name only (`BINARY_SUFFIXES`), never by language id, because Zed starts the server for every Markdown/Plain Text buffer. An empty `"data": ""` is unencrypted by sops and is exempt from `plaintext-value`. To support another suffix, add it to `BINARY_SUFFIXES` and its Zed language to `extension.toml`.
+
 ### sops integration (`sops.rs`)
 
 - **Decrypt:** `sops decrypt --input-type T --output-type json|T`, with the buffer piped on stdin.
@@ -133,9 +136,12 @@ There are three layers, in this order:
 **Verified on a real machine (Zed 1.27.0, Linux):**
 - `install.sh` works and the extension shows up in the extension manager, but only with two fixes. (1) The installed `extension.toml` needs a `[lib] kind = "Rust"` / `version = "0.7.0"` section. Zed's own build step writes it, and without a `Cargo.toml` Zed cannot infer it, so the wasm is not loaded. `install.sh` appends it. The `version` must match the `zed_extension_api` version. (2) Zed caches installed extensions in `<data dir>/extensions/index.json` and did not re-scan on restart, so a folder dropped in later was silently ignored (the log only says "loading 8"). `install.sh` deletes the file to force a rebuild.
 - The Docker `artifacts` output is flat (`dist/extension.toml`, `dist/extension.wasm`, `dist/sops-ls`), with no `zed-sops-rs/` subfolder.
+- `*.sops.md` / `*.sops.txt` behave as described in the README against sops 3.12.2 and 3.13.3 (e2e, Docker `test` target); not exercised in a running Zed.
 - Hover shows decrypted values in a running Zed. Opening an encrypted file leaves the buffer as ciphertext by design; the user runs the *SOPS: Decrypt for editing* code action.
 
 **Not verified at all. Check these before relying on them:**
+- Whether `"Markdown"` and `"Plain Text"` are the language names Zed uses (needed in `extension.toml`), and that `*.sops.md` / `*.sops.txt` open with them.
+- Whether other Markdown formatters (prettier) alter the JSON ciphertext of a `*.sops.md` buffer when `sops-ls` is not the only formatter.
 - The extension has never been loaded in a running Zed instance, and the WASM build itself has never been run (no wasm target was available).
 - Whether Zed sends `willSaveWaitUntil`.
 - Whether a `formatter` *array* including `sops-ls` behaves as the README claims.

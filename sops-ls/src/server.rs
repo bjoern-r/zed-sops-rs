@@ -116,6 +116,7 @@ struct Analysis {
 
 impl Analysis {
     fn new(text: &str, fmt: Format) -> Self {
+        let fmt = fmt.container();
         let tokens = scan::enc_tokens(text);
         let leaves = scan::leaves(text, fmt);
         let meta = scan::metadata(&leaves, fmt);
@@ -366,6 +367,10 @@ fn compute_diagnostics(snap: &Snapshot, decrypt_err: Option<&str>) -> Vec<Diagno
     if a.encrypted {
         let rules = a.meta.rules();
         for leaf in a.leaves.iter().filter(|l| !l.is_metadata(a.fmt) && !l.is_null && !l.is_encrypted()) {
+            // sops does not encrypt an empty file: `"data": ""` is legitimate.
+            if snap.fmt == Format::Binary && leaf.value.is_empty() {
+                continue;
+            }
             if rules.should_encrypt(leaf.keys()) {
                 out.push(diag(
                     idx.range(leaf.start, leaf.end),
@@ -446,7 +451,7 @@ fn on_metadata_header(text: &str, idx: &LineIndex, offset: usize, fmt: Format) -
     let l = text[start..idx.line_end(line)].trim();
     match fmt {
         Format::Yaml => l == "sops:",
-        Format::Json => l.starts_with("\"sops\""),
+        Format::Json | Format::Binary => l.starts_with("\"sops\""),
         Format::Ini => l == "[sops]",
         Format::Dotenv => false,
     }

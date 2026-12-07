@@ -1,6 +1,6 @@
 # SOPS for Zed
 
-A Zed extension plus a standalone language server (`sops-ls`) for files encrypted with [SOPS](https://github.com/getsops/sops). Supports YAML, JSON/JSONC, dotenv and INI.
+A Zed extension plus a standalone language server (`sops-ls`) for files encrypted with [SOPS](https://github.com/getsops/sops). Supports YAML, JSON/JSONC, dotenv and INI, plus free text in `*.sops.md` and `*.sops.txt` files.
 
 All cryptography is delegated to the `sops` binary, so whatever already works on your command line (age, PGP, AWS/GCP KMS, Azure Key Vault, HashiCorp Vault, key groups) works in the editor. Plaintext is passed to and from `sops` via pipes only; the server never writes decrypted content to a temp file.
 
@@ -78,6 +78,16 @@ Environment variables: `DIST` (artifact directory, default `dist`) and `BIN_DIR`
 
 Zed compiles extensions itself when you run `zed: install dev extension`, so that step still needs `rustup` on the host. The `extension.wasm` built in Docker is for CI and for checking that the extension compiles.
 
+## Markdown and text files
+
+Files named `*.sops.md` and `*.sops.txt` are handled like the structured formats. sops stores them with its `binary` store: on disk the file is a JSON envelope (`{"data": "ENC[...]", "sops": {...}}`) and the decrypted buffer is the raw text, byte for byte. Hover, inline values, *Decrypt for editing*, re-encryption, diagnostics and the creation-rule quick fix all work as described above.
+
+- Only these two suffixes are recognised, and only by file name. Ordinary `.md` and `.txt` files are ignored, even though Zed starts the server for every Markdown and Plain Text buffer.
+- The whole file is one encrypted value, so any edit changes the entire `data` string and there is no per-line diff.
+- sops does not encrypt an empty file (`"data": ""`); that is not reported as a problem.
+- The encrypted buffer is JSON but Zed highlights it as Markdown or plain text. To keep other formatters (prettier for Markdown) from touching the ciphertext, make sure `sops-ls` is the last formatter, see below.
+- A creation rule such as `path_regex: \.sops\.(md|txt)$` lets the quick fix encrypt new files.
+
 ## Saving decrypted buffers safely
 
 While a buffer is decrypted, the server makes sure only ciphertext ends up on disk. There are three layers, from best to fallback.
@@ -93,10 +103,20 @@ While a buffer is decrypted, the server makes sure only ciphertext ends up on di
         { "language_server": { "name": "yaml-language-server" } },
         { "language_server": { "name": "sops-ls" } }
       ]
+    },
+    "Markdown": {
+      "format_on_save": "on",
+      "formatter": [{ "language_server": { "name": "sops-ls" } }]
+    },
+    "Plain Text": {
+      "format_on_save": "on",
+      "formatter": [{ "language_server": { "name": "sops-ls" } }]
     }
   }
 }
 ```
+
+Repeat the pattern for JSON, INI and Env as needed. The Markdown example drops the default formatter so it cannot reformat ciphertext; add one back before `sops-ls` if you want it for ordinary Markdown files.
 
 Alternatively, `"code_actions_on_format": { "source.sops.encrypt": true }` works too: when that kind is requested explicitly, the server returns the encryption as a direct edit.
 
@@ -160,4 +180,4 @@ tests/setup_fixtures.sh /tmp/e2e            # needs sops + age
 SOPS_AGE_KEY_FILE=/tmp/e2e/key.txt python3 tests/e2e.py target/debug/sops-ls /tmp/e2e
 ```
 
-The end-to-end test drives the server over stdio the way an editor does: hover, inlay hints, decrypt → edit → formatting/save re-encryption, MAC mismatch, creation-rule encryption, and the JSON/dotenv/INI formats.
+The end-to-end test drives the server over stdio the way an editor does: hover, inlay hints, decrypt → edit → formatting/save re-encryption, MAC mismatch, creation-rule encryption, the JSON/dotenv/INI formats, and `*.sops.md` / `*.sops.txt` files.
