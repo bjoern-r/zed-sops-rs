@@ -22,7 +22,7 @@ jobs:
           - { target: x86_64-pc-windows-msvc,    os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
         working-directory: sops-ls
@@ -33,14 +33,31 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path sops-ls/target/${{ matrix.target }}/release/sops-ls.exe -DestinationPath sops-ls-${{ matrix.target }}.zip
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v7
         with:
-          files: sops-ls-${{ matrix.target }}.*
+          name: sops-ls-${{ matrix.target }}
+          path: sops-ls-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  # One job publishes everything. Five matrix jobs creating the same release
+  # concurrently race each other and can fail with "Internal server error".
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install sops and age
         run: |
           curl -sSLo /usr/local/bin/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
